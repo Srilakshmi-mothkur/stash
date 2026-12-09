@@ -13,4 +13,5 @@ type Item struct {
 type Store interface {
 	Get(key string) (Item, bool)
 	Put(key string, item Item)
+	Delete(key string)
 }
