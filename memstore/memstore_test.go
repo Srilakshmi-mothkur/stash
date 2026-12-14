@@ -1,6 +1,7 @@
 package memstore
 
 import (
+	"net/http"
 	"sync"
 	"testing"
 
@@ -83,6 +84,39 @@ func TestDeleteManyGroups(t *testing.T) {
 	}
 	if _, found := store.Get("ravi", "holdings", "GET /holdings"); found {
 		t.Fatal("expected ravi's holdings to be gone")
+	}
+}
+
+func TestSavedCopyCantChange(t *testing.T) {
+	store := New()
+
+	body := []byte("hello")
+	header := http.Header{}
+	header.Set("Content-Type", "text/plain")
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200, Header: header, Body: body})
+
+	// The caller changes its own body and header after saving.
+	body[0] = 'J'
+	header.Set("Content-Type", "text/html")
+
+	item, _ := store.Get("ravi", "orders", "GET /orders")
+	if string(item.Body) != "hello" {
+		t.Fatalf("expected body hello, got %s", item.Body)
+	}
+	if got := item.Header.Get("Content-Type"); got != "text/plain" {
+		t.Fatalf("expected Content-Type text/plain, got %s", got)
+	}
+
+	// Whoever got the item changes it.
+	item.Body[0] = 'J'
+	item.Header.Set("Content-Type", "text/html")
+
+	item, _ = store.Get("ravi", "orders", "GET /orders")
+	if string(item.Body) != "hello" {
+		t.Fatalf("expected body hello after editing what Get returned, got %s", item.Body)
+	}
+	if got := item.Header.Get("Content-Type"); got != "text/plain" {
+		t.Fatalf("expected Content-Type text/plain after editing what Get returned, got %s", got)
 	}
 }
 

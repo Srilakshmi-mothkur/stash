@@ -2,6 +2,7 @@
 package memstore
 
 import (
+	"bytes"
 	"sync"
 
 	"github.com/Srilakshmi-mothkur/stash"
@@ -39,7 +40,7 @@ func (s *Store) Get(namespace, group, uri string) (stash.Item, bool) {
 	defer s.mu.RUnlock()
 
 	item, found := s.items[shelf{namespace, group}][uri]
-	return item, found
+	return clone(item), found
 }
 
 // Put saves a response. The shelf is made the first time something is
@@ -52,7 +53,7 @@ func (s *Store) Put(namespace, group, uri string, item stash.Item) {
 	if s.items[sh] == nil {
 		s.items[sh] = make(map[string]stash.Item)
 	}
-	s.items[sh][uri] = item
+	s.items[sh][uri] = clone(item)
 }
 
 // Delete removes a saved response. Nothing happens if it is not there.
@@ -76,5 +77,16 @@ func (s *Store) DeleteGroup(namespace string, groups ...string) {
 
 	for _, group := range groups {
 		delete(s.items, shelf{namespace, group})
+	}
+}
+
+// clone gives back a copy that shares no memory with the original, so
+// changing one never changes the other. Put and Get both use it, since
+// the caller may reuse or edit its body and headers later.
+func clone(item stash.Item) stash.Item {
+	return stash.Item{
+		Status: item.Status,
+		Header: item.Header.Clone(),
+		Body:   bytes.Clone(item.Body),
 	}
 }
