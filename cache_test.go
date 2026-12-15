@@ -23,7 +23,7 @@ func ordersHandler(w http.ResponseWriter, r *http.Request) {
 func TestCachedSavesResponse(t *testing.T) {
 	store := memstore.New()
 	cache := stash.New(store, userFromHeader)
-	handler := cache.Cached("orders", http.HandlerFunc(ordersHandler))
+	handler := cache.Cached(http.HandlerFunc(ordersHandler), "orders")
 
 	req := httptest.NewRequest(http.MethodGet, "/orders?page=2", nil)
 	req.Header.Set("X-User", "ravi")
@@ -54,11 +54,7 @@ func TestCachedSavesResponse(t *testing.T) {
 // get sends a GET request for uri as the given user and returns what the
 // client received.
 func get(handler http.Handler, user, uri string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, uri, nil)
-	req.Header.Set("X-User", user)
-	client := httptest.NewRecorder()
-	handler.ServeHTTP(client, req)
-	return client
+	return send(handler, http.MethodGet, user, uri)
 }
 
 func TestCachedSendsSavedResponse(t *testing.T) {
@@ -68,7 +64,7 @@ func TestCachedSendsSavedResponse(t *testing.T) {
 		ordersHandler(w, r)
 	}
 	cache := stash.New(memstore.New(), userFromHeader)
-	handler := cache.Cached("orders", http.HandlerFunc(orders))
+	handler := cache.Cached(http.HandlerFunc(orders), "orders")
 
 	first := get(handler, "ravi", "/orders?page=2")
 	second := get(handler, "ravi", "/orders?page=2")
@@ -96,7 +92,7 @@ func TestCachedKeepsUsersApart(t *testing.T) {
 		w.Write([]byte(r.Header.Get("X-User") + "'s orders"))
 	}
 	cache := stash.New(memstore.New(), userFromHeader)
-	handler := cache.Cached("orders", http.HandlerFunc(orders))
+	handler := cache.Cached(http.HandlerFunc(orders), "orders")
 
 	ravi := get(handler, "ravi", "/orders")
 	priya := get(handler, "priya", "/orders")
@@ -125,9 +121,10 @@ func TestCachedSkipsPost(t *testing.T) {
 	calls := 0
 	store := memstore.New()
 	cache := stash.New(store, userFromHeader)
-	handler := cache.Cached("orders", countingHandler(&calls, func(w http.ResponseWriter) {
+	counted := countingHandler(&calls, func(w http.ResponseWriter) {
 		w.Write([]byte("order placed"))
-	}))
+	})
+	handler := cache.Cached(counted, "orders")
 
 	for i := 0; i < 2; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/orders", nil)
@@ -146,9 +143,10 @@ func TestCachedSkipsPost(t *testing.T) {
 func TestCachedSkipsUnknownUser(t *testing.T) {
 	calls := 0
 	cache := stash.New(memstore.New(), userFromHeader)
-	handler := cache.Cached("orders", countingHandler(&calls, func(w http.ResponseWriter) {
+	counted := countingHandler(&calls, func(w http.ResponseWriter) {
 		w.Write([]byte("orders"))
-	}))
+	})
+	handler := cache.Cached(counted, "orders")
 
 	get(handler, "", "/orders")
 	get(handler, "", "/orders")
@@ -161,9 +159,10 @@ func TestCachedSkipsUnknownUser(t *testing.T) {
 func TestCachedSkipsErrors(t *testing.T) {
 	calls := 0
 	cache := stash.New(memstore.New(), userFromHeader)
-	handler := cache.Cached("orders", countingHandler(&calls, func(w http.ResponseWriter) {
+	counted := countingHandler(&calls, func(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusNotFound)
-	}))
+	})
+	handler := cache.Cached(counted, "orders")
 
 	get(handler, "ravi", "/orders/7")
 	client := get(handler, "ravi", "/orders/7")
@@ -179,15 +178,110 @@ func TestCachedSkipsErrors(t *testing.T) {
 func TestCachedSkipsNoStore(t *testing.T) {
 	calls := 0
 	cache := stash.New(memstore.New(), userFromHeader)
-	handler := cache.Cached("balance", countingHandler(&calls, func(w http.ResponseWriter) {
+	counted := countingHandler(&calls, func(w http.ResponseWriter) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Write([]byte("balance"))
-	}))
+	})
+	handler := cache.Cached(counted, "balance")
 
 	get(handler, "ravi", "/balance")
 	get(handler, "ravi", "/balance")
 
 	if calls != 2 {
 		t.Fatalf("expected the handler to run every time, it ran %d times", calls)
+	}
+}
+
+// send sends a request with the given method for uri as the given user and
+// returns what the client received.
+func send(handler http.Handler, method, user, uri string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, uri, nil)
+	req.Header.Set("X-User", user)
+	client := httptest.NewRecorder()
+	handler.ServeHTTP(client, req)
+	return client
+}
+
+// ordersRoutes returns a GET handler for orders that counts its runs in
+// gets, and a POST handler that places an order and answers with status.
+func ordersRoutes(cache *stash.Cache, gets *int, status int) (http.Handler, http.Handler) {
+	list := cache.Cached(countingHandler(gets, func(w http.ResponseWriter) {
+		w.Write([]byte("orders"))
+	}), "orders")
+	place := cache.ClearGroup(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}), "orders")
+	return list, place
+}
+
+func TestClearGroupClearsOnSuccess(t *testing.T) {
+	gets := 0
+	list, place := ordersRoutes(stash.New(memstore.New(), userFromHeader), &gets, http.StatusCreated)
+
+	get(list, "ravi", "/orders")
+	send(place, http.MethodPost, "ravi", "/orders")
+	get(list, "ravi", "/orders")
+
+	if gets != 2 {
+		t.Fatalf("expected the GET handler to run again after the order, it ran %d times", gets)
+	}
+}
+
+func TestClearGroupKeepsOtherUsers(t *testing.T) {
+	gets := 0
+	list, place := ordersRoutes(stash.New(memstore.New(), userFromHeader), &gets, http.StatusCreated)
+
+	get(list, "ravi", "/orders")
+	get(list, "priya", "/orders")
+	send(place, http.MethodPost, "ravi", "/orders")
+	get(list, "priya", "/orders")
+
+	if gets != 2 {
+		t.Fatalf("priya's orders should still be saved, the GET handler ran %d times", gets)
+	}
+}
+
+func TestClearGroupKeepsOnFailure(t *testing.T) {
+	gets := 0
+	list, place := ordersRoutes(stash.New(memstore.New(), userFromHeader), &gets, http.StatusInternalServerError)
+
+	get(list, "ravi", "/orders")
+	send(place, http.MethodPost, "ravi", "/orders")
+	get(list, "ravi", "/orders")
+
+	if gets != 1 {
+		t.Fatalf("a failed order changes nothing, so the GET handler should run once, it ran %d times", gets)
+	}
+}
+
+func TestClearGroupClearsWhenNothingWritten(t *testing.T) {
+	gets := 0
+	cache := stash.New(memstore.New(), userFromHeader)
+	list, _ := ordersRoutes(cache, &gets, http.StatusOK)
+	cancel := cache.ClearGroup(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), "orders")
+
+	get(list, "ravi", "/orders")
+	send(cancel, http.MethodDelete, "ravi", "/orders/7")
+	get(list, "ravi", "/orders")
+
+	if gets != 2 {
+		t.Fatalf("a delete that writes nothing still succeeded, the GET handler ran %d times", gets)
+	}
+}
+
+func TestClearGroupClearsManyGroups(t *testing.T) {
+	store := memstore.New()
+	cache := stash.New(store, userFromHeader)
+	place := cache.ClearGroup(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), "orders", "holdings")
+
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: http.StatusOK})
+	store.Put("ravi", "holdings", "GET /holdings", stash.Item{Status: http.StatusOK})
+	send(place, http.MethodPost, "ravi", "/orders")
+
+	if _, found := store.Get("ravi", "orders", "GET /orders"); found {
+		t.Fatal("expected orders to be cleared")
+	}
+	if _, found := store.Get("ravi", "holdings", "GET /holdings"); found {
+		t.Fatal("expected holdings to be cleared")
 	}
 }

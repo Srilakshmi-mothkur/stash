@@ -23,7 +23,7 @@ func New(store Store, namespace func(r *http.Request) string) *Cache {
 // comes in, the handler runs and its response is saved under the
 // request's namespace, the given group and the request's method and uri.
 // Later the same response can be sent without running the handler.
-func (c *Cache) Cached(group string, next http.Handler) http.Handler {
+func (c *Cache) Cached(next http.Handler, group string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		namespace := c.namespace(r)
 
@@ -61,6 +61,30 @@ func (c *Cache) Cached(group string, next http.Handler) http.Handler {
 			Body:   rec.body.Bytes(),
 		})
 	})
+}
+
+// ClearGroup puts the cache in front of a handler that changes data. When
+// the handler succeeds, the saved responses in the given groups are
+// deleted for the request's namespace, so the next GET runs the handler
+// again and gets fresh data.
+func (c *Cache) ClearGroup(next http.Handler, groups ...string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &recorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+
+		if !succeeded(rec.status) {
+			return
+		}
+		if namespace := c.namespace(r); namespace != "" {
+			c.store.DeleteGroup(namespace, groups...)
+		}
+	})
+}
+
+// succeeded reports whether status is a 2xx. A handler that writes
+// nothing at all still sends a 200, so a status of 0 counts too.
+func succeeded(status int) bool {
+	return status == 0 || (status >= 200 && status < 300)
 }
 
 // noStore reports whether the handler set Cache-Control: no-store, which
