@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Srilakshmi-mothkur/stash"
 )
@@ -11,7 +12,7 @@ import (
 func TestPutThenGet(t *testing.T) {
 	store := New()
 
-	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200})
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 	item, found := store.Get("ravi", "orders", "GET /orders")
 
 	if !found {
@@ -25,7 +26,7 @@ func TestPutThenGet(t *testing.T) {
 func TestNamespacesDontMix(t *testing.T) {
 	store := New()
 
-	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200})
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 
 	if _, found := store.Get("priya", "orders", "GET /orders"); found {
 		t.Fatal("priya should not see ravi's orders")
@@ -35,8 +36,8 @@ func TestNamespacesDontMix(t *testing.T) {
 func TestDelete(t *testing.T) {
 	store := New()
 
-	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200})
-	store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200})
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
+	store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200}, 0)
 	store.Delete("ravi", "orders", "GET /orders")
 
 	if _, found := store.Get("ravi", "orders", "GET /orders"); found {
@@ -50,10 +51,10 @@ func TestDelete(t *testing.T) {
 func TestDeleteGroup(t *testing.T) {
 	store := New()
 
-	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200})
-	store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200})
-	store.Put("ravi", "profile", "GET /profile", stash.Item{Status: 200})
-	store.Put("priya", "orders", "GET /orders", stash.Item{Status: 200})
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
+	store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200}, 0)
+	store.Put("ravi", "profile", "GET /profile", stash.Item{Status: 200}, 0)
+	store.Put("priya", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 
 	store.DeleteGroup("ravi", "orders")
 
@@ -74,8 +75,8 @@ func TestDeleteGroup(t *testing.T) {
 func TestDeleteManyGroups(t *testing.T) {
 	store := New()
 
-	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200})
-	store.Put("ravi", "holdings", "GET /holdings", stash.Item{Status: 200})
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
+	store.Put("ravi", "holdings", "GET /holdings", stash.Item{Status: 200}, 0)
 
 	store.DeleteGroup("ravi", "orders", "holdings")
 
@@ -93,7 +94,7 @@ func TestSavedCopyCantChange(t *testing.T) {
 	body := []byte("hello")
 	header := http.Header{}
 	header.Set("Content-Type", "text/plain")
-	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200, Header: header, Body: body})
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200, Header: header, Body: body}, 0)
 
 	// The caller changes its own body and header after saving.
 	body[0] = 'J'
@@ -130,7 +131,7 @@ func TestManyAtOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200})
+			store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 			store.Get("ravi", "orders", "GET /orders")
 			store.Delete("ravi", "orders", "GET /orders")
 			store.DeleteGroup("ravi", "orders")
@@ -138,4 +139,79 @@ func TestManyAtOnce(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+// fakeClock makes store read the time from the returned clock, so a test
+// can move time forward by hand instead of waiting.
+func fakeClock(store *Store) *time.Time {
+	clock := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return clock }
+	return &clock
+}
+
+func TestExpires(t *testing.T) {
+	store := New()
+	clock := fakeClock(store)
+
+	store.Put("ravi", "prices", "GET /prices", stash.Item{Status: 200}, 30*time.Second)
+	*clock = clock.Add(31 * time.Second)
+
+	if _, found := store.Get("ravi", "prices", "GET /prices"); found {
+		t.Fatal("expected the price to be gone after its ttl")
+	}
+}
+
+func TestNotExpiredYet(t *testing.T) {
+	store := New()
+	clock := fakeClock(store)
+
+	store.Put("ravi", "prices", "GET /prices", stash.Item{Status: 200}, 30*time.Second)
+	*clock = clock.Add(29 * time.Second)
+
+	if _, found := store.Get("ravi", "prices", "GET /prices"); !found {
+		t.Fatal("expected the price to still be there before its ttl")
+	}
+}
+
+func TestNoTTLNeverExpires(t *testing.T) {
+	store := New()
+	clock := fakeClock(store)
+
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
+	*clock = clock.Add(365 * 24 * time.Hour)
+
+	if _, found := store.Get("ravi", "orders", "GET /orders"); !found {
+		t.Fatal("a response with no ttl should never run out")
+	}
+}
+
+func TestEachEntryHasItsOwnTTL(t *testing.T) {
+	store := New()
+	clock := fakeClock(store)
+
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, time.Hour)
+	store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200}, time.Second)
+	*clock = clock.Add(2 * time.Second)
+
+	if _, found := store.Get("ravi", "orders", "GET /orders?page=2"); found {
+		t.Fatal("expected page 2 to be gone after its 1 second ttl")
+	}
+	if _, found := store.Get("ravi", "orders", "GET /orders"); !found {
+		t.Fatal("page 1 has a 1 hour ttl and should still be there")
+	}
+}
+
+func TestSavingDoesNotExtendOthers(t *testing.T) {
+	store := New()
+	clock := fakeClock(store)
+
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 2*time.Second)
+	for i := 0; i < 5; i++ {
+		*clock = clock.Add(time.Second)
+		store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200}, 2*time.Second)
+	}
+
+	if _, found := store.Get("ravi", "orders", "GET /orders"); found {
+		t.Fatal("saving page 2 again and again should not keep page 1 alive")
+	}
 }

@@ -4,6 +4,7 @@ package memstore
 import (
 	"bytes"
 	"sync"
+	"time"
 
 	"github.com/Srilakshmi-mothkur/stash"
 )
@@ -16,12 +17,28 @@ type shelf struct {
 	group     string
 }
 
+// entry is a saved response and the time it stops being valid. A zero
+// expires means it never runs out.
+type entry struct {
+	item    stash.Item
+	expires time.Time
+}
+
+// expired reports whether the entry has run out at time now.
+func (e entry) expired(now time.Time) bool {
+	return !e.expires.IsZero() && now.After(e.expires)
+}
+
 // Store holds the saved responses, one map of uris per shelf.
 // The lock lets many requests read at once, but a write waits until it
 // has the store to itself.
 type Store struct {
 	mu    sync.RWMutex
-	items map[shelf]map[string]stash.Item
+	items map[shelf]map[string]entry
+
+	// now is the clock. It is time.Now, except in tests, which move it
+	// forward by hand instead of waiting.
+	now func() time.Time
 }
 
 var _ stash.Store = (*Store)(nil)
@@ -29,31 +46,42 @@ var _ stash.Store = (*Store)(nil)
 // New returns an empty store.
 func New() *Store {
 	return &Store{
-		items: make(map[shelf]map[string]stash.Item),
+		items: make(map[shelf]map[string]entry),
+		now:   time.Now,
 	}
 }
 
 // Get looks up a saved response. A shelf that was never made reads as
-// empty, so there is no need to check for it first.
+// empty, so there is no need to check for it first. A response past its
+// ttl counts as not found.
 func (s *Store) Get(namespace, group, uri string) (stash.Item, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	item, found := s.items[shelf{namespace, group}][uri]
-	return clone(item), found
+	e, found := s.items[shelf{namespace, group}][uri]
+	if !found || e.expired(s.now()) {
+		return stash.Item{}, false
+	}
+	return clone(e.item), true
 }
 
 // Put saves a response. The shelf is made the first time something is
-// put on it, since writing to a map that was never made crashes.
-func (s *Store) Put(namespace, group, uri string, item stash.Item) {
+// put on it, since writing to a map that was never made crashes. Each
+// response gets its own expiry, so saving one never changes another's.
+func (s *Store) Put(namespace, group, uri string, item stash.Item, ttl time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	var expires time.Time
+	if ttl > 0 {
+		expires = s.now().Add(ttl)
+	}
+
 	sh := shelf{namespace, group}
 	if s.items[sh] == nil {
-		s.items[sh] = make(map[string]stash.Item)
+		s.items[sh] = make(map[string]entry)
 	}
-	s.items[sh][uri] = clone(item)
+	s.items[sh][uri] = entry{item: clone(item), expires: expires}
 }
 
 // Delete removes a saved response. Nothing happens if it is not there.

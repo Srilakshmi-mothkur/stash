@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Cache saves responses of handlers so they can be sent again without
@@ -24,8 +25,9 @@ func New(store Store, namespace func(r *http.Request) string) *Cache {
 // Cached puts the cache in front of a handler. The first time a request
 // comes in, the handler runs and its response is saved under the
 // request's namespace, the given group and the request's method and uri.
-// Later the same response can be sent without running the handler.
-func (c *Cache) Cached(next http.Handler, group string) http.Handler {
+// Later the same response can be sent without running the handler, until
+// ttl runs out. A ttl of 0 keeps it until ClearGroup clears it.
+func (c *Cache) Cached(next http.Handler, group string, ttl time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		namespace := c.namespace(r)
 
@@ -72,7 +74,7 @@ func (c *Cache) Cached(next http.Handler, group string) http.Handler {
 			Status: rec.status,
 			Header: header,
 			Body:   rec.body.Bytes(),
-		})
+		}, ttl)
 	})
 }
 
