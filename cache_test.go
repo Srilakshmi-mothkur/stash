@@ -343,3 +343,110 @@ func TestCachedNoQuery(t *testing.T) {
 		t.Fatal("expected the response to be saved under GET /orders")
 	}
 }
+
+// getIfNoneMatch sends a GET like a browser that already has the version
+// labelled etag.
+func getIfNoneMatch(handler http.Handler, user, uri, etag string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, uri, nil)
+	req.Header.Set("X-User", user)
+	req.Header.Set("If-None-Match", etag)
+	client := httptest.NewRecorder()
+	handler.ServeHTTP(client, req)
+	return client
+}
+
+func TestCachedSendsETag(t *testing.T) {
+	calls := 0
+	handler, _ := countedOrders(&calls)
+
+	get(handler, "ravi", "/orders")
+	hit := get(handler, "ravi", "/orders")
+
+	if hit.Header().Get("ETag") == "" {
+		t.Fatal("expected a saved response to carry an ETag")
+	}
+}
+
+func TestCachedSends304(t *testing.T) {
+	calls := 0
+	handler, _ := countedOrders(&calls)
+
+	get(handler, "ravi", "/orders")
+	tag := get(handler, "ravi", "/orders").Header().Get("ETag")
+	client := getIfNoneMatch(handler, "ravi", "/orders", tag)
+
+	if client.Code != http.StatusNotModified {
+		t.Fatalf("expected status 304, got %d", client.Code)
+	}
+	if client.Body.Len() != 0 {
+		t.Fatalf("a 304 should have no body, got %s", client.Body.String())
+	}
+	if calls != 1 {
+		t.Fatalf("expected the handler to run once, it ran %d times", calls)
+	}
+}
+
+func TestCachedWrongETag(t *testing.T) {
+	calls := 0
+	handler, _ := countedOrders(&calls)
+
+	get(handler, "ravi", "/orders")
+	client := getIfNoneMatch(handler, "ravi", "/orders", `"old-version"`)
+
+	if client.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", client.Code)
+	}
+	if got := client.Body.String(); got != "orders" {
+		t.Fatalf("expected the full body, got %s", got)
+	}
+}
+
+func TestCachedETagStable(t *testing.T) {
+	calls := 0
+	handler, store := countedOrders(&calls)
+
+	get(handler, "ravi", "/orders")
+	before := get(handler, "ravi", "/orders").Header().Get("ETag")
+
+	store.DeleteGroup("ravi", "orders")
+	get(handler, "ravi", "/orders")
+	after := get(handler, "ravi", "/orders").Header().Get("ETag")
+
+	if before != after {
+		t.Fatalf("the same body should keep the same ETag, got %s then %s", before, after)
+	}
+}
+
+func TestCachedETagList(t *testing.T) {
+	calls := 0
+	handler, _ := countedOrders(&calls)
+
+	get(handler, "ravi", "/orders")
+	tag := get(handler, "ravi", "/orders").Header().Get("ETag")
+
+	for _, ifNoneMatch := range []string{
+		`"old-version", ` + tag,
+		"W/" + tag,
+		"*",
+	} {
+		client := getIfNoneMatch(handler, "ravi", "/orders", ifNoneMatch)
+		if client.Code != http.StatusNotModified {
+			t.Fatalf("If-None-Match %s: expected status 304, got %d", ifNoneMatch, client.Code)
+		}
+	}
+}
+
+func TestCachedKeepsHandlerETag(t *testing.T) {
+	cache := stash.New(memstore.New(), userFromHeader)
+	handler := cache.Cached(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"version-7"`)
+		w.Write([]byte("orders"))
+	}), "orders")
+
+	get(handler, "ravi", "/orders")
+	hit := get(handler, "ravi", "/orders")
+
+	if got := hit.Header().Get("ETag"); got != `"version-7"` {
+		t.Fatalf("expected the handler's own ETag, got %s", got)
+	}
+}

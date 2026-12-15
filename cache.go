@@ -1,6 +1,8 @@
 package stash
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
@@ -41,6 +43,10 @@ func (c *Cache) Cached(next http.Handler, group string) http.Handler {
 		// the body, or the client gets the wrong ones.
 		if item, found := c.store.Get(namespace, group, uri); found {
 			maps.Copy(w.Header(), item.Header)
+			if matches(r.Header.Get("If-None-Match"), item.Header.Get("ETag")) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 			w.WriteHeader(item.Status)
 			w.Write(item.Body)
 			return
@@ -55,12 +61,40 @@ func (c *Cache) Cached(next http.Handler, group string) http.Handler {
 			return
 		}
 
+		// The response has already gone out, so the ETag only goes on the
+		// saved copy. A handler that set its own ETag keeps it.
+		header := w.Header().Clone()
+		if header.Get("ETag") == "" {
+			header.Set("ETag", etag(rec.body.Bytes()))
+		}
+
 		c.store.Put(namespace, group, uri, Item{
 			Status: rec.status,
-			Header: w.Header(),
+			Header: header,
 			Body:   rec.body.Bytes(),
 		})
 	})
+}
+
+// etag returns a label for body that only changes when body changes, so a
+// browser can ask whether its copy is still current.
+func etag(body []byte) string {
+	return fmt.Sprintf(`"%x"`, sha256.Sum256(body))
+}
+
+// matches reports whether the If-None-Match header names etag, which
+// means the browser already has this exact version.
+func matches(ifNoneMatch, etag string) bool {
+	if etag == "" {
+		return false
+	}
+	for _, tag := range strings.Split(ifNoneMatch, ",") {
+		tag = strings.TrimSpace(tag)
+		if tag == "*" || strings.TrimPrefix(tag, "W/") == strings.TrimPrefix(etag, "W/") {
+			return true
+		}
+	}
+	return false
 }
 
 // key builds the uri a response is saved under. The query is sorted and
