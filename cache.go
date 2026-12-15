@@ -35,7 +35,7 @@ func (c *Cache) Cached(next http.Handler, group string) http.Handler {
 			return
 		}
 
-		uri := r.Method + " " + r.URL.RequestURI()
+		uri := key(r)
 
 		// Headers have to be set before the status, and the status before
 		// the body, or the client gets the wrong ones.
@@ -61,6 +61,17 @@ func (c *Cache) Cached(next http.Handler, group string) http.Handler {
 			Body:   rec.body.Bytes(),
 		})
 	})
+}
+
+// key builds the uri a response is saved under. The query is sorted and
+// written in one standard form, so the same request finds the same saved
+// response however its query was written.
+func key(r *http.Request) string {
+	k := r.Method + " " + r.URL.EscapedPath()
+	if query := r.URL.Query().Encode(); query != "" {
+		k += "?" + query
+	}
+	return k
 }
 
 // ClearGroup puts the cache in front of a handler that changes data. When

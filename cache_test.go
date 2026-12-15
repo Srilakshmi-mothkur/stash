@@ -285,3 +285,61 @@ func TestClearGroupClearsManyGroups(t *testing.T) {
 		t.Fatal("expected holdings to be cleared")
 	}
 }
+
+// countedOrders returns a cached orders handler that counts its runs in
+// calls, and the store it saves into.
+func countedOrders(calls *int) (http.Handler, *memstore.Store) {
+	store := memstore.New()
+	cache := stash.New(store, userFromHeader)
+	counted := countingHandler(calls, func(w http.ResponseWriter) {
+		w.Write([]byte("orders"))
+	})
+	return cache.Cached(counted, "orders"), store
+}
+
+func TestCachedSortsQuery(t *testing.T) {
+	calls := 0
+	handler, _ := countedOrders(&calls)
+
+	get(handler, "ravi", "/orders?page=2&sort=date")
+	get(handler, "ravi", "/orders?sort=date&page=2")
+
+	if calls != 1 {
+		t.Fatalf("the same query in a different order should be one response, the handler ran %d times", calls)
+	}
+}
+
+func TestCachedSameSpaces(t *testing.T) {
+	calls := 0
+	handler, _ := countedOrders(&calls)
+
+	get(handler, "ravi", "/search?q=blue%20shirt")
+	get(handler, "ravi", "/search?q=blue+shirt")
+
+	if calls != 1 {
+		t.Fatalf("%%20 and + are both a space, the handler ran %d times", calls)
+	}
+}
+
+func TestCachedDifferentQuery(t *testing.T) {
+	calls := 0
+	handler, _ := countedOrders(&calls)
+
+	get(handler, "ravi", "/orders?page=2")
+	get(handler, "ravi", "/orders?page=3")
+
+	if calls != 2 {
+		t.Fatalf("different pages should be saved apart, the handler ran %d times", calls)
+	}
+}
+
+func TestCachedNoQuery(t *testing.T) {
+	calls := 0
+	handler, store := countedOrders(&calls)
+
+	get(handler, "ravi", "/orders")
+
+	if _, found := store.Get("ravi", "orders", "GET /orders"); !found {
+		t.Fatal("expected the response to be saved under GET /orders")
+	}
+}
