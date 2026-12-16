@@ -22,7 +22,7 @@ func ordersHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestCachedSavesResponse(t *testing.T) {
-	store := memstore.New()
+	store := memstore.New(0)
 	cache := stash.New(store, userFromHeader)
 	handler := cache.Cached(http.HandlerFunc(ordersHandler), "orders", 0)
 
@@ -64,7 +64,7 @@ func TestCachedSendsSavedResponse(t *testing.T) {
 		calls++
 		ordersHandler(w, r)
 	}
-	cache := stash.New(memstore.New(), userFromHeader)
+	cache := stash.New(memstore.New(0), userFromHeader)
 	handler := cache.Cached(http.HandlerFunc(orders), "orders", 0)
 
 	first := get(handler, "ravi", "/orders?page=2")
@@ -92,7 +92,7 @@ func TestCachedKeepsUsersApart(t *testing.T) {
 		calls++
 		w.Write([]byte(r.Header.Get("X-User") + "'s orders"))
 	}
-	cache := stash.New(memstore.New(), userFromHeader)
+	cache := stash.New(memstore.New(0), userFromHeader)
 	handler := cache.Cached(http.HandlerFunc(orders), "orders", 0)
 
 	ravi := get(handler, "ravi", "/orders")
@@ -120,7 +120,7 @@ func countingHandler(calls *int, respond func(w http.ResponseWriter)) http.Handl
 
 func TestCachedSkipsPost(t *testing.T) {
 	calls := 0
-	store := memstore.New()
+	store := memstore.New(0)
 	cache := stash.New(store, userFromHeader)
 	counted := countingHandler(&calls, func(w http.ResponseWriter) {
 		w.Write([]byte("order placed"))
@@ -143,7 +143,7 @@ func TestCachedSkipsPost(t *testing.T) {
 
 func TestCachedSkipsUnknownUser(t *testing.T) {
 	calls := 0
-	cache := stash.New(memstore.New(), userFromHeader)
+	cache := stash.New(memstore.New(0), userFromHeader)
 	counted := countingHandler(&calls, func(w http.ResponseWriter) {
 		w.Write([]byte("orders"))
 	})
@@ -159,7 +159,7 @@ func TestCachedSkipsUnknownUser(t *testing.T) {
 
 func TestCachedSkipsErrors(t *testing.T) {
 	calls := 0
-	cache := stash.New(memstore.New(), userFromHeader)
+	cache := stash.New(memstore.New(0), userFromHeader)
 	counted := countingHandler(&calls, func(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusNotFound)
 	})
@@ -178,7 +178,7 @@ func TestCachedSkipsErrors(t *testing.T) {
 
 func TestCachedSkipsNoStore(t *testing.T) {
 	calls := 0
-	cache := stash.New(memstore.New(), userFromHeader)
+	cache := stash.New(memstore.New(0), userFromHeader)
 	counted := countingHandler(&calls, func(w http.ResponseWriter) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Write([]byte("balance"))
@@ -217,7 +217,7 @@ func ordersRoutes(cache *stash.Cache, gets *int, status int) (http.Handler, http
 
 func TestClearGroupClearsOnSuccess(t *testing.T) {
 	gets := 0
-	list, place := ordersRoutes(stash.New(memstore.New(), userFromHeader), &gets, http.StatusCreated)
+	list, place := ordersRoutes(stash.New(memstore.New(0), userFromHeader), &gets, http.StatusCreated)
 
 	get(list, "ravi", "/orders")
 	send(place, http.MethodPost, "ravi", "/orders")
@@ -230,7 +230,7 @@ func TestClearGroupClearsOnSuccess(t *testing.T) {
 
 func TestClearGroupKeepsOtherUsers(t *testing.T) {
 	gets := 0
-	list, place := ordersRoutes(stash.New(memstore.New(), userFromHeader), &gets, http.StatusCreated)
+	list, place := ordersRoutes(stash.New(memstore.New(0), userFromHeader), &gets, http.StatusCreated)
 
 	get(list, "ravi", "/orders")
 	get(list, "priya", "/orders")
@@ -244,7 +244,7 @@ func TestClearGroupKeepsOtherUsers(t *testing.T) {
 
 func TestClearGroupKeepsOnFailure(t *testing.T) {
 	gets := 0
-	list, place := ordersRoutes(stash.New(memstore.New(), userFromHeader), &gets, http.StatusInternalServerError)
+	list, place := ordersRoutes(stash.New(memstore.New(0), userFromHeader), &gets, http.StatusInternalServerError)
 
 	get(list, "ravi", "/orders")
 	send(place, http.MethodPost, "ravi", "/orders")
@@ -257,7 +257,7 @@ func TestClearGroupKeepsOnFailure(t *testing.T) {
 
 func TestClearGroupClearsWhenNothingWritten(t *testing.T) {
 	gets := 0
-	cache := stash.New(memstore.New(), userFromHeader)
+	cache := stash.New(memstore.New(0), userFromHeader)
 	list, _ := ordersRoutes(cache, &gets, http.StatusOK)
 	cancel := cache.ClearGroup(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), "orders")
 
@@ -271,7 +271,7 @@ func TestClearGroupClearsWhenNothingWritten(t *testing.T) {
 }
 
 func TestClearGroupClearsManyGroups(t *testing.T) {
-	store := memstore.New()
+	store := memstore.New(0)
 	cache := stash.New(store, userFromHeader)
 	place := cache.ClearGroup(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), "orders", "holdings")
 
@@ -290,7 +290,7 @@ func TestClearGroupClearsManyGroups(t *testing.T) {
 // countedOrders returns a cached orders handler that counts its runs in
 // calls, and the store it saves into.
 func countedOrders(calls *int) (http.Handler, *memstore.Store) {
-	store := memstore.New()
+	store := memstore.New(0)
 	cache := stash.New(store, userFromHeader)
 	counted := countingHandler(calls, func(w http.ResponseWriter) {
 		w.Write([]byte("orders"))
@@ -438,7 +438,7 @@ func TestCachedETagList(t *testing.T) {
 }
 
 func TestCachedKeepsHandlerETag(t *testing.T) {
-	cache := stash.New(memstore.New(), userFromHeader)
+	cache := stash.New(memstore.New(0), userFromHeader)
 	handler := cache.Cached(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"version-7"`)
 		w.Write([]byte("orders"))
@@ -465,7 +465,7 @@ func (s *ttlStore) Put(namespace, group, uri string, item stash.Item, ttl time.D
 }
 
 func TestCachedPassesTTL(t *testing.T) {
-	store := &ttlStore{Store: memstore.New()}
+	store := &ttlStore{Store: memstore.New(0)}
 	cache := stash.New(store, userFromHeader)
 	handler := cache.Cached(http.HandlerFunc(ordersHandler), "prices", 30*time.Second)
 

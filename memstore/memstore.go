@@ -39,15 +39,68 @@ type Store struct {
 	// now is the clock. It is time.Now, except in tests, which move it
 	// forward by hand instead of waiting.
 	now func() time.Time
+
+	// done is closed to tell the sweeper to stop. once makes sure that
+	// only happens once, since closing it twice would crash.
+	done chan struct{}
+	once sync.Once
 }
 
 var _ stash.Store = (*Store)(nil)
 
-// New returns an empty store.
-func New() *Store {
-	return &Store{
+// New returns an empty store. Every sweepEvery it throws away the
+// responses that have run out, so they don't sit in memory forever.
+// A sweepEvery of 0 never sweeps.
+func New(sweepEvery time.Duration) *Store {
+	s := &Store{
 		items: make(map[shelf]map[string]entry),
 		now:   time.Now,
+		done:  make(chan struct{}),
+	}
+	if sweepEvery > 0 {
+		go s.sweepLoop(sweepEvery)
+	}
+	return s
+}
+
+// Close stops the sweeper. The store still works after it, it just
+// isn't cleaned up anymore. Calling it more than once is fine.
+func (s *Store) Close() {
+	s.once.Do(func() { close(s.done) })
+}
+
+// sweepLoop runs in the background. It sweeps every time the ticker
+// goes off, and returns once Close is called.
+func (s *Store) sweepLoop(every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			s.sweep()
+		case <-s.done:
+			return
+		}
+	}
+}
+
+// sweep removes every response that has run out, and any shelf left
+// empty after that.
+func (s *Store) sweep() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now()
+	for sh, uris := range s.items {
+		for uri, e := range uris {
+			if e.expired(now) {
+				delete(uris, uri)
+			}
+		}
+		if len(uris) == 0 {
+			delete(s.items, sh)
+		}
 	}
 }
 

@@ -10,7 +10,7 @@ import (
 )
 
 func TestPutThenGet(t *testing.T) {
-	store := New()
+	store := New(0)
 
 	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 	item, found := store.Get("ravi", "orders", "GET /orders")
@@ -24,7 +24,7 @@ func TestPutThenGet(t *testing.T) {
 }
 
 func TestNamespacesDontMix(t *testing.T) {
-	store := New()
+	store := New(0)
 
 	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 
@@ -34,7 +34,7 @@ func TestNamespacesDontMix(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
-	store := New()
+	store := New(0)
 
 	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 	store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200}, 0)
@@ -49,7 +49,7 @@ func TestDelete(t *testing.T) {
 }
 
 func TestDeleteGroup(t *testing.T) {
-	store := New()
+	store := New(0)
 
 	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 	store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200}, 0)
@@ -73,7 +73,7 @@ func TestDeleteGroup(t *testing.T) {
 }
 
 func TestDeleteManyGroups(t *testing.T) {
-	store := New()
+	store := New(0)
 
 	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
 	store.Put("ravi", "holdings", "GET /holdings", stash.Item{Status: 200}, 0)
@@ -89,7 +89,7 @@ func TestDeleteManyGroups(t *testing.T) {
 }
 
 func TestSavedCopyCantChange(t *testing.T) {
-	store := New()
+	store := New(0)
 
 	body := []byte("hello")
 	header := http.Header{}
@@ -124,7 +124,7 @@ func TestSavedCopyCantChange(t *testing.T) {
 // Checks nothing by itself. Run it with go test -race, which fails if the
 // store is used without its lock.
 func TestManyAtOnce(t *testing.T) {
-	store := New()
+	store := New(0)
 	var wg sync.WaitGroup
 
 	for i := 0; i < 100; i++ {
@@ -150,7 +150,7 @@ func fakeClock(store *Store) *time.Time {
 }
 
 func TestExpires(t *testing.T) {
-	store := New()
+	store := New(0)
 	clock := fakeClock(store)
 
 	store.Put("ravi", "prices", "GET /prices", stash.Item{Status: 200}, 30*time.Second)
@@ -162,7 +162,7 @@ func TestExpires(t *testing.T) {
 }
 
 func TestNotExpiredYet(t *testing.T) {
-	store := New()
+	store := New(0)
 	clock := fakeClock(store)
 
 	store.Put("ravi", "prices", "GET /prices", stash.Item{Status: 200}, 30*time.Second)
@@ -174,7 +174,7 @@ func TestNotExpiredYet(t *testing.T) {
 }
 
 func TestNoTTLNeverExpires(t *testing.T) {
-	store := New()
+	store := New(0)
 	clock := fakeClock(store)
 
 	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 0)
@@ -186,7 +186,7 @@ func TestNoTTLNeverExpires(t *testing.T) {
 }
 
 func TestEachEntryHasItsOwnTTL(t *testing.T) {
-	store := New()
+	store := New(0)
 	clock := fakeClock(store)
 
 	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, time.Hour)
@@ -202,7 +202,7 @@ func TestEachEntryHasItsOwnTTL(t *testing.T) {
 }
 
 func TestSavingDoesNotExtendOthers(t *testing.T) {
-	store := New()
+	store := New(0)
 	clock := fakeClock(store)
 
 	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, 2*time.Second)
@@ -214,4 +214,44 @@ func TestSavingDoesNotExtendOthers(t *testing.T) {
 	if _, found := store.Get("ravi", "orders", "GET /orders"); found {
 		t.Fatal("saving page 2 again and again should not keep page 1 alive")
 	}
+}
+
+func TestSweepRemovesExpired(t *testing.T) {
+	store := New(0)
+	clock := fakeClock(store)
+
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, time.Minute)
+	*clock = clock.Add(2 * time.Minute)
+	store.sweep()
+
+	if len(store.items) != 0 {
+		t.Fatalf("got %d shelves after sweeping, want 0", len(store.items))
+	}
+}
+
+func TestSweepKeepsFresh(t *testing.T) {
+	store := New(0)
+	clock := fakeClock(store)
+
+	store.Put("ravi", "orders", "GET /orders", stash.Item{Status: 200}, time.Minute)
+	store.Put("ravi", "orders", "GET /orders?page=2", stash.Item{Status: 200}, time.Hour)
+	store.Put("ravi", "orders", "GET /orders?page=3", stash.Item{Status: 200}, 0)
+	*clock = clock.Add(2 * time.Minute)
+	store.sweep()
+
+	if _, found := store.Get("ravi", "orders", "GET /orders?page=2"); !found {
+		t.Error("sweep removed a response that still had time left")
+	}
+	if _, found := store.Get("ravi", "orders", "GET /orders?page=3"); !found {
+		t.Error("sweep removed a response with no ttl")
+	}
+	if got := len(store.items[shelf{"ravi", "orders"}]); got != 2 {
+		t.Errorf("got %d responses left, want 2", got)
+	}
+}
+
+func TestCloseTwice(t *testing.T) {
+	store := New(time.Millisecond)
+	store.Close()
+	store.Close()
 }
